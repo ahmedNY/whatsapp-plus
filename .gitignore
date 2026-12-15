@@ -1,0 +1,31 @@
+# Environment secrets (keep .env.example)
+.env
+.env.*
+!.env.example
+
+# Dependencies
+node_modules/
+
+# Build & test outputs
+dist/
+dist-tests/
+build/
+release/
+*.tsbuildinfo
+
+# Installer & packaging artifacts
+*.msi
+*.wixpdb
+*.cab
+*.apk
+apk/
+
+# Logs & temp files
+*.log
+*.tmp
+npm-debug.log*
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/

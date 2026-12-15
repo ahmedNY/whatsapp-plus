@@ -1,0 +1,93 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="WhatsApp Plus"
+    Manufacturer="WhatsApp Plus"
+    Version="$(var.Version)"
+    UpgradeCode="7E9E64F1-5C3A-4B9E-9A55-1A2B3C4D5E6F"
+    Scope="perMachine"
+    Compressed="yes">
+
+    <MajorUpgrade
+      AllowSameVersionUpgrades="yes"
+      DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="AppIcon.ico" SourceFile="$(var.StagingDir)\assets\icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
+    <Property Id="ARPCOMMENTS" Value="Voice-note transcription mod and system tray controller for WhatsApp Desktop" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="WhatsApp Plus" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <StandardDirectory Id="System64Folder" />
+
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Files Include="$(var.StagingDir)\**" />
+    </ComponentGroup>
+
+    <Component Id="StartMenuAndStartup" Directory="ProgramMenuFolder" Guid="8A4E22B0-31D4-472C-9E71-55A89C01B234">
+      <RegistryValue
+        Root="HKLM"
+        Key="Software\WhatsAppPlus"
+        Name="Installed"
+        Type="integer"
+        Value="1"
+        KeyPath="yes" />
+      <Shortcut
+        Id="StartMenuShortcut"
+        Name="WhatsApp Plus"
+        Description="Launch WhatsApp Desktop with WhatsApp Plus voice transcription"
+        Target="[INSTALLFOLDER]WhatsAppPlus.exe"
+        WorkingDirectory="INSTALLFOLDER"
+        Icon="AppIcon.ico">
+        <ShortcutProperty Key="System.AppUserModel.ID" Value="WhatsAppPlus.Desktop" />
+      </Shortcut>
+      <RegistryValue
+        Root="HKLM"
+        Key="Software\Microsoft\Windows\CurrentVersion\Run"
+        Name="WhatsAppPlus"
+        Type="string"
+        Value='"[INSTALLFOLDER]WhatsAppPlus.exe" --tray-only' />
+    </Component>
+
+    <Component Id="WebView2Policy" Directory="INSTALLFOLDER" Guid="C3B98114-90F2-4D4B-A102-9876543210FE">
+      <RegistryValue
+        Root="HKLM"
+        Key="SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
+        Name="WhatsApp.Root.exe"
+        Type="string"
+        Value="--remote-debugging-port=19222"
+        KeyPath="yes" />
+    </Component>
+
+    <CustomAction
+      Id="StopRunningTrayOnInstallOrRemove"
+      Directory="System64Folder"
+      ExeCommand='powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "[INSTALLFOLDER]scripts\stop-tray.ps1"'
+      Execute="deferred"
+      Impersonate="no"
+      Return="ignore" />
+
+    <CustomAction
+      Id="LaunchTrayAfterInstall"
+      Directory="INSTALLFOLDER"
+      ExeCommand='"[INSTALLFOLDER]WhatsAppPlus.exe" --tray-only'
+      Execute="immediate"
+      Impersonate="yes"
+      Return="asyncNoWait" />
+
+    <InstallExecuteSequence>
+      <Custom Action="StopRunningTrayOnInstallOrRemove" Before="RemoveFiles" Condition="Installed" />
+      <Custom Action="LaunchTrayAfterInstall" After="InstallFinalize" Condition="NOT Installed AND UILevel &gt; 2" />
+    </InstallExecuteSequence>
+
+    <Feature Id="MainFeature" Title="WhatsApp Plus" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentRef Id="StartMenuAndStartup" />
+      <ComponentRef Id="WebView2Policy" />
+    </Feature>
+  </Package>
+</Wix>

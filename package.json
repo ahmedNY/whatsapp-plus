@@ -1,0 +1,40 @@
+{
+  "name": "whatsapp-plus",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Update-resilient voice note transcription mod for WhatsApp Desktop using Vercel AI SDK and Gemini",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:msi": "node scripts/build-msi.mjs --arch=x64",
+    "build:msi:arm64": "node scripts/build-msi.mjs --arch=arm64",
+    "build:msi:all": "node scripts/build-msi.mjs --arch=all",
+    "start": "node dist/index.js",
+    "dev": "npm run build:injected && tsx src/index.ts",
+    "build:injected": "node scripts/build-injected.mjs",
+    "install-mod": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1",
+    "uninstall-mod": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/uninstall.ps1",
+    "test": "npm run build && node --test dist-tests/tests/*.test.js"
+  },
+  "dependencies": {
+    "@ai-sdk/anthropic": "^4.0.121",
+    "@ai-sdk/deepseek": "^3.0.99",
+    "@ai-sdk/google": "^4.0.139",
+    "@ai-sdk/groq": "^4.0.96",
+    "@ai-sdk/mistral": "^4.0.100",
+    "@ai-sdk/openai": "^4.0.135",
+    "@ai-sdk/openai-compatible": "^3.0.106",
+    "@ai-sdk/xai": "^5.0.63",
+    "ai": "^7.1.5",
+    "chrome-remote-interface": "^0.34.0",
+    "dotenv": "^16.4.7",
+    "systray2": "^2.1.4"
+  },
+  "devDependencies": {
+    "@types/chrome-remote-interface": "^0.31.12",
+    "@types/node": "^22.10.0",
+    "esbuild": "^0.25.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3"
+  }
+}
