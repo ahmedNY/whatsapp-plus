@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
+import { DEFAULT_PREFERRED_LANGUAGE } from './languages.js';
 import {
   AI_PROVIDERS,
   getProviderDefinition,
@@ -28,6 +29,7 @@ export interface AppSettings {
   autoTranscribe: boolean;
   summarize: boolean;
   suppressVoiceNotifications: boolean;
+  preferredLanguage: string;
   provider: AiProviderId;
   model: string;
   summaryProvider: AiProviderId | 'same';
@@ -119,6 +121,8 @@ export function getDefaultSettings(): AppSettings {
     autoTranscribe: true,
     summarize: false,
     suppressVoiceNotifications: false,
+    preferredLanguage:
+      process.env.WHATSAPP_PLUS_LANGUAGE?.trim() || DEFAULT_PREFERRED_LANGUAGE,
     provider,
     model,
     summaryProvider: 'same',
@@ -138,6 +142,7 @@ export class SettingsStore {
   public readonly dataDir: string;
   public readonly settingsPath: string;
   public readonly transcriptsPath: string;
+  public readonly translationsPath: string;
   public readonly logPath: string;
   private settings: AppSettings;
 
@@ -145,6 +150,7 @@ export class SettingsStore {
     this.dataDir = dataDir;
     this.settingsPath = path.join(dataDir, 'settings.json');
     this.transcriptsPath = path.join(dataDir, 'transcripts.json');
+    this.translationsPath = path.join(dataDir, 'translations.json');
     this.logPath = path.join(dataDir, 'whatsapp-plus.log');
     fs.mkdirSync(this.dataDir, { recursive: true });
     this.settings = this.load();
@@ -195,6 +201,10 @@ export class SettingsStore {
         summarize: raw.summarize ?? defaults.summarize,
         suppressVoiceNotifications:
           raw.suppressVoiceNotifications ?? defaults.suppressVoiceNotifications,
+        preferredLanguage:
+          typeof raw.preferredLanguage === 'string' && raw.preferredLanguage.trim()
+            ? raw.preferredLanguage.trim()
+            : defaults.preferredLanguage,
         provider,
         model:
           typeof raw.model === 'string' && raw.model.trim()

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { TranscriptCache } from '../src/cache.js';
+import { TranscriptCache, TranslationCache } from '../src/cache.js';
 import {
   getProviderApiKey,
   loadEnv,
@@ -12,6 +12,7 @@ import {
   saveUserApiKey,
   SettingsStore,
 } from '../src/config.js';
+import { SUPPORTED_LANGUAGES } from '../src/languages.js';
 import { buildToastXml, escapeXml, makeToastTag } from '../src/notifier.js';
 import {
   normalizeAudioMimeType,
@@ -281,6 +282,50 @@ test('Multi-provider settings, DeepSeek API key, and OpenAI-compatible routing',
   } finally {
     if (prevDeepSeek === undefined) delete process.env.DEEPSEEK_API_KEY;
     else process.env.DEEPSEEK_API_KEY = prevDeepSeek;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Preferred language setting, TranslationCache, and VoiceTranscriber.translateText', async () => {
+  const dir = makeTempDir();
+  try {
+    assert.ok(SUPPORTED_LANGUAGES.length >= 90);
+    assert.ok(SUPPORTED_LANGUAGES.some((l) => l.name === 'Arabic'));
+    assert.ok(SUPPORTED_LANGUAGES.some((l) => l.name === 'Sudanese Arabic'));
+    assert.ok(SUPPORTED_LANGUAGES.some((l) => l.name === 'English'));
+
+    const store = new SettingsStore(dir);
+    assert.equal(store.get().preferredLanguage, 'English');
+    store.update({ preferredLanguage: 'Arabic' });
+    assert.equal(new SettingsStore(dir).get().preferredLanguage, 'Arabic');
+
+    const tCache = new TranslationCache(path.join(dir, 'translations.json'));
+    tCache.set({
+      messageId: 'msg-1',
+      targetLanguage: 'Arabic',
+      translatedText: 'مرحباً بالعالم',
+      createdAt: new Date().toISOString(),
+    });
+    const reloadedCache = new TranslationCache(path.join(dir, 'translations.json'));
+    assert.equal(reloadedCache.get('msg-1', 'Arabic')?.translatedText, 'مرحباً بالعالم');
+    assert.equal(reloadedCache.get('msg-1', 'French'), undefined);
+
+    let capturedPrompt = '';
+    const mockGenerateText = (async (opts: unknown) => {
+      const o = opts as { messages: Array<{ content: string }> };
+      capturedPrompt = o.messages[0].content;
+      return { text: 'Bonjour le monde' };
+    }) as unknown as typeof import('ai').generateText;
+
+    const transcriber = new VoiceTranscriber('test-key', mockGenerateText);
+    const out = await transcriber.translateText('Hello world', 'French', {
+      provider: 'google',
+      model: 'gemini-3.5-transcribe',
+    });
+    assert.equal(out, 'Bonjour le monde');
+    assert.ok(capturedPrompt.includes('French'));
+    assert.ok(capturedPrompt.includes('Hello world'));
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

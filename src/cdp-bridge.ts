@@ -1,7 +1,7 @@
 import CDP from 'chrome-remote-interface';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { TranscriptCache } from './cache.js';
+import { TranslationCache, type TranscriptCache } from './cache.js';
 import {
   getAllProviderKeyStatus,
   getProviderApiKey,
@@ -11,6 +11,7 @@ import {
   type AppSettings,
   type SettingsStore,
 } from './config.js';
+import { SUPPORTED_LANGUAGES } from './languages.js';
 import { AI_PROVIDERS, getProviderDefinition, isValidProviderId, type AiProviderId } from './providers.js';
 import { getWhatsAppCdpStatus, restartWhatsAppDesktop, setAutoStart } from './installer.js';
 import type { Logger } from './logger.js';
@@ -25,6 +26,7 @@ interface BridgePayload {
   type:
     | 'transcribe-request'
     | 'summarize-request'
+    | 'translate-request'
     | 'update-settings'
     | 'save-api-key'
     | 'native-notify-fallback'
@@ -38,6 +40,8 @@ interface BridgePayload {
   isNewIncoming?: boolean;
   transcript?: string;
   summary?: string;
+  text?: string;
+  targetLanguage?: string;
   settings?: Partial<AppSettings>;
   provider?: AiProviderId;
   apiKey?: string;
@@ -48,6 +52,7 @@ interface BridgePayload {
 export class WhatsAppCdpBridge {
   private readonly store: SettingsStore;
   private readonly cache: TranscriptCache;
+  private readonly translationCache: TranslationCache;
   private readonly transcriber: VoiceTranscriber;
   private readonly logger: Logger;
   private readonly onConnectionChange: (connected: boolean, detail?: string) => void;
@@ -59,11 +64,13 @@ export class WhatsAppCdpBridge {
   private connecting = false;
   private relaunchedPids = new Set<number>();
   private readonly activeTranscriptions = new Map<string, Promise<void>>();
+  private readonly activeTranslations = new Map<string, Promise<void>>();
   private readonly notifiedIds = new Set<string>();
 
   constructor(opts: {
     store: SettingsStore;
     cache: TranscriptCache;
+    translationCache?: TranslationCache;
     transcriber: VoiceTranscriber;
     logger: Logger;
     onConnectionChange: (connected: boolean, detail?: string) => void;
@@ -71,6 +78,8 @@ export class WhatsAppCdpBridge {
   }) {
     this.store = opts.store;
     this.cache = opts.cache;
+    this.translationCache =
+      opts.translationCache || new TranslationCache(opts.store.translationsPath);
     this.transcriber = opts.transcriber;
     this.logger = opts.logger;
     this.onConnectionChange = opts.onConnectionChange;
@@ -201,12 +210,15 @@ export class WhatsAppCdpBridge {
     if (!this.client) return;
     const settings: AppSettings = this.store.get();
     const transcripts = this.cache.getAllRenderMap(settings.summarize);
+    const translations = this.translationCache.getAllForLanguage(settings.preferredLanguage);
     const providerKeys = getAllProviderKeyStatus();
     const activeKey = getProviderApiKey(settings.provider);
     const payload = JSON.stringify({
       settings,
       transcripts,
+      translations,
       providers: AI_PROVIDERS,
+      languages: SUPPORTED_LANGUAGES,
       providerKeys,
       hasApiKey: Boolean(activeKey),
       maskedApiKey: maskApiKey(activeKey),
@@ -329,6 +341,27 @@ export class WhatsAppCdpBridge {
       return;
     }
 
+    if (msg.type === 'translate-request' && msg.messageId) {
+      const settings = this.store.get();
+      if (!settings.serviceEnabled) return;
+
+      const messageId = msg.messageId;
+      const targetLanguage = msg.targetLanguage?.trim() || settings.preferredLanguage;
+      const dedupKey = `${messageId}:${targetLanguage}`;
+      const inflight = this.activeTranslations.get(dedupKey);
+      if (inflight) {
+        await inflight;
+        return;
+      }
+
+      const task = this.processTranslateRequest(msg, settings, targetLanguage).finally(() => {
+        this.activeTranslations.delete(dedupKey);
+      });
+      this.activeTranslations.set(dedupKey, task);
+      await task;
+      return;
+    }
+
     if (msg.type === 'transcribe-request' && msg.messageId && msg.audioBase64) {
       const settings = this.store.get();
       if (!settings.serviceEnabled) return;
@@ -418,6 +451,95 @@ export class WhatsAppCdpBridge {
         `window.__waPlusOnTranscriptError && window.__waPlusOnTranscriptError(${JSON.stringify(messageId)}, ${JSON.stringify(err instanceof Error ? err.message : String(err))});`
       );
     }
+  }
+
+  private async processTranslateRequest(
+    msg: BridgePayload,
+    settings: AppSettings,
+    targetLanguage: string
+  ): Promise<void> {
+    const messageId = msg.messageId!;
+    const cachedTranslation = this.translationCache.get(messageId, targetLanguage);
+    if (cachedTranslation) {
+      await this.sendTranslationToPage(
+        messageId,
+        cachedTranslation.translatedText,
+        cachedTranslation.targetLanguage
+      );
+      return;
+    }
+
+    try {
+      let sourceText = (msg.text || '').trim();
+      if (!sourceText) {
+        const cachedTranscript = this.cache.get(messageId);
+        if (cachedTranscript?.transcript) {
+          sourceText = cachedTranscript.transcript;
+        } else if (msg.audioBase64) {
+          const audioBuffer = Buffer.from(msg.audioBase64, 'base64');
+          const { transcript, summary, audioSha256 } = await this.transcriber.transcribe(
+            buildTranscribeRequestFromSettings(settings, {
+              messageId,
+              audioBuffer,
+              mimeType: msg.mimeType,
+            })
+          );
+          const effectiveModel = settings.advancedApi.customModel.trim() || settings.model;
+          this.cache.set({
+            messageId,
+            chatId: msg.chatId || '',
+            senderName: msg.senderName || 'WhatsApp',
+            transcript,
+            summary,
+            model: `${settings.provider}:${effectiveModel}`,
+            createdAt: new Date().toISOString(),
+            audioSha256,
+          });
+          await this.sendTranscriptToPage(
+            messageId,
+            transcript,
+            settings.summarize ? summary : undefined,
+            false
+          );
+          sourceText = transcript;
+        }
+      }
+
+      if (!sourceText || sourceText === '[inaudible]') {
+        throw new Error('No translatable text found in this message');
+      }
+
+      const translatedText = await this.transcriber.translateText(
+        sourceText,
+        targetLanguage,
+        buildSummarizeOptionsFromSettings(settings)
+      );
+
+      this.translationCache.set({
+        messageId,
+        targetLanguage,
+        translatedText,
+        createdAt: new Date().toISOString(),
+      });
+
+      await this.sendTranslationToPage(messageId, translatedText, targetLanguage);
+    } catch (err) {
+      this.logger.error(`Translation failed for ${messageId}`, err);
+      await this.evaluateInPage(
+        `window.__waPlusOnTranslationError && window.__waPlusOnTranslationError(${JSON.stringify(messageId)}, ${JSON.stringify(err instanceof Error ? err.message : String(err))});`
+      );
+    }
+  }
+
+  private async sendTranslationToPage(
+    messageId: string,
+    translatedText: string,
+    targetLanguage: string
+  ): Promise<void> {
+    const payload = JSON.stringify({ translatedText, targetLanguage });
+    await this.evaluateInPage(
+      `window.__waPlusOnTranslation && window.__waPlusOnTranslation(${JSON.stringify(messageId)}, ${payload});`
+    );
   }
 
   private async sendTranscriptToPage(

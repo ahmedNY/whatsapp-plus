@@ -347,6 +347,53 @@ export class VoiceTranscriber {
     }
   }
 
+  async translateText(
+    text: string,
+    targetLanguage: string,
+    modelOrOpts?: string | SummarizeOptions
+  ): Promise<string> {
+    const opts: SummarizeOptions =
+      typeof modelOrOpts === 'string'
+        ? { provider: 'google', model: modelOrOpts }
+        : modelOrOpts || {};
+
+    const provider: AiProviderId = opts.provider || 'google';
+    const def = getProviderDefinition(provider);
+    const clean = text.trim();
+    if (!clean) return '';
+
+    let textModel =
+      opts.advancedApi?.summaryModel?.trim() || opts.model?.trim() || def.defaultSummaryModel;
+    if (provider === 'google' && textModel === 'gemini-3.5-transcribe') {
+      textModel = 'gemini-3.5-flash-lite';
+    }
+    if (
+      (provider === 'openai' || provider === 'groq') &&
+      /whisper|transcribe/i.test(textModel)
+    ) {
+      textModel = def.defaultSummaryModel;
+    }
+
+    const prompt =
+      `Translate the following WhatsApp message accurately and naturally into ${targetLanguage}. ` +
+      `Preserve tone, meaning, emojis, and line breaks. ` +
+      `Output ONLY the translated text with no extra labels, quotes, or commentary:\n\n${clean}`;
+
+    await this.acquireSlot();
+    try {
+      const model = this.createLanguageModel(provider, textModel, opts.advancedApi);
+      const result = await this.callWithRetry(() =>
+        this.generateTextImpl({
+          model,
+          messages: [{ role: 'user', content: prompt }],
+        })
+      );
+      return result.text.trim();
+    } finally {
+      this.releaseSlot();
+    }
+  }
+
   private async callWithRetry<T>(fn: () => Promise<T>): Promise<T> {
     let lastErr: unknown;
     for (let attempt = 0; attempt < 3; attempt++) {

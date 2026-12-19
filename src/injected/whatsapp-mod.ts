@@ -53,10 +53,22 @@ interface AdvancedApiSettings {
   organization: string;
 }
 
+interface LanguageOption {
+  code: string;
+  name: string;
+  label: string;
+}
+
+interface TranslationPayload {
+  translatedText: string;
+  targetLanguage: string;
+}
+
 interface InjectedSettings {
   autoTranscribe: boolean;
   summarize: boolean;
   suppressVoiceNotifications: boolean;
+  preferredLanguage: string;
   provider: AiProviderId;
   model: string;
   summaryProvider: AiProviderId | 'same';
@@ -86,13 +98,17 @@ declare global {
     __waPlusSyncState?: (state: {
       settings: InjectedSettings;
       transcripts: Record<string, TranscriptInput>;
+      translations?: Record<string, TranslationPayload>;
       providers?: ProviderDefinition[];
+      languages?: LanguageOption[];
       providerKeys?: Record<string, ProviderKeyStatus>;
       hasApiKey?: boolean;
       maskedApiKey?: string;
     }) => void;
     __waPlusOnTranscript?: (messageId: string, data: TranscriptInput) => void;
     __waPlusOnTranscriptError?: (messageId: string, errorMessage: string) => void;
+    __waPlusOnTranslation?: (messageId: string, data: TranslationPayload) => void;
+    __waPlusOnTranslationError?: (messageId: string, errorMessage: string) => void;
     require?: (moduleName: string) => any;
     chrome?: {
       webview?: {
@@ -118,6 +134,7 @@ declare global {
     autoTranscribe: true,
     summarize: false,
     suppressVoiceNotifications: false,
+    preferredLanguage: 'English',
     provider: 'google',
     model: 'gemini-3.5-transcribe',
     summaryProvider: 'same',
@@ -133,6 +150,10 @@ declare global {
     autoStart: true,
     serviceEnabled: true,
   };
+  let languagesCatalog: LanguageOption[] = [
+    { code: 'en', name: 'English', label: 'English' },
+    { code: 'ar', name: 'Arabic', label: 'Arabic (العربية)' },
+  ];
   let providersCatalog: ProviderDefinition[] = [
     {
       id: 'google',
@@ -159,9 +180,13 @@ declare global {
 
   const transcripts = new Map<string, TranscriptPayload>();
   const transcriptsByStanza = new Map<string, TranscriptPayload>();
+  const translations = new Map<string, TranslationPayload>();
+  const translationsByStanza = new Map<string, TranslationPayload>();
   const pendingIds = new Set<string>();
   const pendingStanzas = new Set<string>();
   const pendingSummaryIds = new Set<string>();
+  const pendingTranslateStanzas = new Set<string>();
+  const hiddenTranslationStanzas = new Set<string>();
   const seenMessageIds = new Set<string>();
   const blobUrlToBuffer = new Map<string, { buffer: ArrayBuffer; type: string }>();
   const startTimeSec = Math.floor(Date.now() / 1000);
@@ -468,6 +493,8 @@ declare global {
         padding: 0 10px 6px 10px;
         margin-top: -2px;
         display: flex;
+        align-items: center;
+        gap: 14px;
         justify-content: flex-start;
       }
       .wa-plus-btn {
@@ -491,6 +518,72 @@ declare global {
       .wa-plus-btn[disabled] {
         opacity: 0.65;
         cursor: wait;
+      }
+      .wa-plus-translate-bar {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 2px 8px 4px 8px;
+        margin-top: 2px;
+      }
+      .wa-plus-container .wa-plus-translate-bar {
+        padding: 4px 0 0 0;
+      }
+      .wa-plus-translate-btn {
+        background: none;
+        border: none;
+        padding: 1px 0;
+        margin: 0;
+        color: rgba(255, 255, 255, 0.58);
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        user-select: none;
+      }
+      body:not(.dark) .wa-plus-translate-btn {
+        color: rgba(17, 27, 33, 0.58);
+      }
+      .wa-plus-translate-btn:hover:not([disabled]) {
+        color: #21c063;
+        text-decoration: underline;
+      }
+      body:not(.dark) .wa-plus-translate-btn:hover:not([disabled]) {
+        color: #008069;
+      }
+      .wa-plus-translate-btn[disabled] {
+        opacity: 0.65;
+        cursor: wait;
+      }
+      .wa-plus-translation {
+        margin: 4px 8px 6px 8px;
+        padding-top: 5px;
+        border-top: 1px solid rgba(128, 128, 128, 0.22);
+        font-size: 13.5px;
+        line-height: 1.4;
+        color: #e9edef;
+        white-space: pre-wrap;
+        word-break: break-word;
+        user-select: text;
+      }
+      body:not(.dark) .wa-plus-translation {
+        color: #111b21;
+      }
+      .wa-plus-container .wa-plus-translation {
+        margin: 6px 0 0 0;
+      }
+      .wa-plus-translation-label {
+        display: block;
+        font-size: 11px;
+        font-weight: 600;
+        color: #21c063;
+        margin-bottom: 2px;
+      }
+      body:not(.dark) .wa-plus-translation-label {
+        color: #008069;
+      }
+      .wa-plus-translation-text {
+        unicode-bidi: plaintext;
       }
 
       /* Native-styled Settings -> Chats -> Transcribe row & subpanel (WDS tokens) */
@@ -862,6 +955,15 @@ declare global {
       if (sw) sw.classList.toggle('checked', Boolean(val));
     }
 
+    const langSelect = panel.querySelector('#wa-plus-lang-select') as HTMLSelectElement | null;
+    if (langSelect) {
+      populateSelectOptions(
+        langSelect,
+        languagesCatalog.map((l) => ({ id: l.name, label: l.label })),
+        settings.preferredLanguage || 'English'
+      );
+    }
+
     const providerSelect = panel.querySelector('#wa-plus-provider-select') as HTMLSelectElement | null;
     if (providerSelect) {
       populateSelectOptions(
@@ -1133,6 +1235,30 @@ declare global {
         'Start WhatsApp Plus automatically when signing into Windows'
       )
     );
+
+    const secLang = document.createElement('div');
+    secLang.className = 'wa-plus-panel-section';
+    secLang.textContent = 'Translation';
+    panel.appendChild(secLang);
+
+    const langField = document.createElement('div');
+    langField.className = 'wa-plus-field';
+    const langLabel = document.createElement('div');
+    langLabel.className = 'wa-plus-toggle-title';
+    langLabel.textContent = 'Preferred language';
+    const langDesc = document.createElement('div');
+    langDesc.className = 'wa-plus-toggle-desc';
+    langDesc.textContent = 'Target language used when translating messages and voice notes';
+    const langSelect = document.createElement('select');
+    langSelect.id = 'wa-plus-lang-select';
+    langSelect.className = 'wa-plus-select';
+    langSelect.addEventListener('change', () => {
+      updateSettingsPatch({ preferredLanguage: langSelect.value });
+    });
+    langField.appendChild(langLabel);
+    langField.appendChild(langDesc);
+    langField.appendChild(langSelect);
+    panel.appendChild(langField);
 
     const secModel = document.createElement('div');
     secModel.className = 'wa-plus-panel-section';
@@ -1923,6 +2049,177 @@ declare global {
     } else if (summaryEl) {
       summaryEl.remove();
     }
+
+    // Add Translate button & cached translation inside transcribed voice-note bubble
+    const model = resolveMessageModel(domId);
+    const canonicalId = model ? String(model.id?._serialized || model.id) : domId;
+    ensureTranslationControls(container, bubbleEl, domId, canonicalId, () => payload.transcript, false);
+  }
+
+  function storeTranslation(messageId: string, data: TranslationPayload): void {
+    translations.set(messageId, data);
+    translationsByStanza.set(getStanzaId(messageId), data);
+  }
+
+  function lookupTranslation(domId: string, fullId?: string): TranslationPayload | undefined {
+    const lang = settings.preferredLanguage || 'English';
+    const hit =
+      (fullId ? translations.get(fullId) : undefined) ||
+      translations.get(domId) ||
+      translationsByStanza.get(getStanzaId(fullId || domId));
+    if (hit && hit.targetLanguage === lang) return hit;
+    return undefined;
+  }
+
+  function renderTranslationBox(
+    hostEl: HTMLElement,
+    stanza: string,
+    data: TranslationPayload | undefined
+  ): void {
+    const existing = hostEl.querySelector(
+      `.wa-plus-translation[data-wa-stanza="${CSS.escape(stanza)}"]`
+    ) as HTMLElement | null;
+    if (!data || hiddenTranslationStanzas.has(stanza)) {
+      existing?.remove();
+      return;
+    }
+
+    if (!existing) {
+      const box = document.createElement('div');
+      box.className = 'wa-plus-translation';
+      box.setAttribute('data-wa-stanza', stanza);
+      const lbl = document.createElement('div');
+      lbl.className = 'wa-plus-translation-label';
+      lbl.textContent = `Translated (${data.targetLanguage})`;
+      const txt = document.createElement('div');
+      txt.className = 'wa-plus-translation-text';
+      txt.setAttribute('dir', 'auto');
+      txt.textContent = data.translatedText;
+      box.appendChild(lbl);
+      box.appendChild(txt);
+      const bar = hostEl.querySelector(`.wa-plus-translate-bar[data-wa-stanza="${CSS.escape(stanza)}"]`);
+      if (bar) {
+        hostEl.insertBefore(box, bar);
+      } else {
+        hostEl.appendChild(box);
+      }
+    } else {
+      const lbl = existing.querySelector('.wa-plus-translation-label');
+      const txt = existing.querySelector('.wa-plus-translation-text');
+      if (lbl) lbl.textContent = `Translated (${data.targetLanguage})`;
+      if (txt) txt.textContent = data.translatedText;
+    }
+  }
+
+  function ensureTranslationControls(
+    hostEl: HTMLElement,
+    bubbleEl: Element,
+    domId: string,
+    canonicalId: string,
+    getText: () => string,
+    isAudioWithoutTranscript: boolean
+  ): void {
+    const stanza = getStanzaId(domId);
+    const cached = lookupTranslation(domId, canonicalId);
+    renderTranslationBox(hostEl, stanza, cached);
+
+    let bar = hostEl.querySelector(
+      `.wa-plus-translate-bar[data-wa-stanza="${CSS.escape(stanza)}"]`
+    ) as HTMLElement | null;
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.className = 'wa-plus-translate-bar';
+      bar.setAttribute('data-wa-stanza', stanza);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'wa-plus-translate-btn';
+      btn.setAttribute('data-wa-id', canonicalId);
+      btn.setAttribute('data-wa-stanza', stanza);
+      btn.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        ev.preventDefault();
+        const curCached = lookupTranslation(domId, canonicalId);
+        if (curCached) {
+          if (hiddenTranslationStanzas.has(stanza)) {
+            hiddenTranslationStanzas.delete(stanza);
+          } else {
+            hiddenTranslationStanzas.add(stanza);
+          }
+          renderTranslationBox(hostEl, stanza, curCached);
+          btn.textContent = hiddenTranslationStanzas.has(stanza)
+            ? 'Show translation'
+            : 'Hide translation';
+          return;
+        }
+        if (pendingTranslateStanzas.has(stanza)) return;
+        pendingTranslateStanzas.add(stanza);
+        hiddenTranslationStanzas.delete(stanza);
+        btn.disabled = true;
+        btn.textContent = 'Translating...';
+
+        const text = getText().trim();
+        if (!text && isAudioWithoutTranscript) {
+          const media = await extractAudioFromDomOrModel(bubbleEl, domId, canonicalId);
+          if (!media) {
+            pendingTranslateStanzas.delete(stanza);
+            btn.disabled = false;
+            btn.textContent = 'Retry Translate';
+            return;
+          }
+          const model = resolveMessageModel(canonicalId);
+          const headerTitle =
+            document.querySelector('#main header span[title]')?.getAttribute('title') ||
+            resolveChatDisplayName(model) ||
+            'WhatsApp';
+          window.__waPlusBridge?.(
+            JSON.stringify({
+              type: 'translate-request',
+              messageId: canonicalId,
+              chatId: String(model?.id?.remote || model?.from || ''),
+              senderName: headerTitle,
+              audioBase64: arrayBufferToBase64(media.buffer),
+              mimeType: media.type,
+              targetLanguage: settings.preferredLanguage || 'English',
+            })
+          );
+          return;
+        }
+
+        if (!text) {
+          pendingTranslateStanzas.delete(stanza);
+          btn.disabled = false;
+          btn.textContent = 'Translate';
+          return;
+        }
+
+        window.__waPlusBridge?.(
+          JSON.stringify({
+            type: 'translate-request',
+            messageId: canonicalId,
+            text,
+            targetLanguage: settings.preferredLanguage || 'English',
+          })
+        );
+      });
+      bar.appendChild(btn);
+      hostEl.appendChild(bar);
+    }
+
+    const btn = bar.querySelector('.wa-plus-translate-btn') as HTMLButtonElement | null;
+    if (btn) {
+      if (pendingTranslateStanzas.has(stanza)) {
+        btn.disabled = true;
+        btn.textContent = 'Translating...';
+      } else if (cached) {
+        btn.disabled = false;
+        btn.textContent = hiddenTranslationStanzas.has(stanza)
+          ? 'Show translation'
+          : 'Hide translation';
+      } else {
+        btn.disabled = false;
+        btn.textContent = 'Translate';
+      }
+    }
   }
 
   function ensureTranscribeButton(bubbleEl: Element, domId: string, fullId?: string): void {
@@ -1988,6 +2285,52 @@ declare global {
     });
 
     footer.appendChild(btn);
+
+    const translateBtn = document.createElement('button');
+    translateBtn.type = 'button';
+    translateBtn.className = 'wa-plus-btn wa-plus-translate-btn';
+    translateBtn.setAttribute('data-wa-id', fullId || domId);
+    translateBtn.setAttribute('data-wa-stanza', stanza);
+    translateBtn.textContent = pendingTranslateStanzas.has(stanza) ? 'Translating...' : 'Translate';
+    if (pendingTranslateStanzas.has(stanza)) translateBtn.disabled = true;
+    translateBtn.addEventListener('click', async (ev) => {
+      ev.stopPropagation();
+      ev.preventDefault();
+      const model = resolveMessageModel(fullId || domId);
+      const canonicalId = model ? String(model.id?._serialized || model.id) : fullId || domId;
+      if (pendingTranslateStanzas.has(stanza)) return;
+      pendingTranslateStanzas.add(stanza);
+      hiddenTranslationStanzas.delete(stanza);
+      translateBtn.disabled = true;
+      translateBtn.textContent = 'Translating...';
+
+      const media = await extractAudioFromDomOrModel(bubbleEl, domId, canonicalId);
+      if (!media) {
+        pendingTranslateStanzas.delete(stanza);
+        translateBtn.disabled = false;
+        translateBtn.textContent = 'Retry Translate';
+        return;
+      }
+
+      const headerTitle =
+        document.querySelector('#main header span[title]')?.getAttribute('title') ||
+        resolveChatDisplayName(model) ||
+        'WhatsApp';
+
+      window.__waPlusBridge?.(
+        JSON.stringify({
+          type: 'translate-request',
+          messageId: canonicalId,
+          chatId: String(model?.id?.remote || model?.from || ''),
+          senderName: headerTitle,
+          audioBase64: arrayBufferToBase64(media.buffer),
+          mimeType: media.type,
+          targetLanguage: settings.preferredLanguage || 'English',
+        })
+      );
+    });
+    footer.appendChild(translateBtn);
+
     card.appendChild(footer);
   }
 
@@ -2031,11 +2374,105 @@ declare global {
     }
   }
 
+  function findTextBubbleCard(bubbleRow: Element, anchorEl: Element): HTMLElement {
+    let cur = anchorEl as HTMLElement | null;
+    while (cur && cur !== bubbleRow) {
+      const cs = getComputedStyle(cur);
+      const rect = cur.getBoundingClientRect();
+      if (
+        cs.backgroundColor !== 'rgba(0, 0, 0, 0)' &&
+        (cs.borderRadius !== '0px' || rect.width > 80)
+      ) {
+        return cur;
+      }
+      cur = cur.parentElement;
+    }
+    return (anchorEl.parentElement as HTMLElement | null) || (bubbleRow as HTMLElement);
+  }
+
+  function extractReadableMessageText(bubbleRow: Element, model?: any): string {
+    if (model) {
+      if (model.type === 'chat' && typeof model.body === 'string' && model.body.trim()) {
+        return model.body.trim();
+      }
+      if (typeof model.caption === 'string' && model.caption.trim()) {
+        return model.caption.trim();
+      }
+    }
+    const textEls = Array.from(
+      bubbleRow.querySelectorAll('span.selectable-text, [data-testid="msg-text"]')
+    ).filter(
+      (el) =>
+        !el.closest(
+          '.wa-plus-container, .wa-plus-translation, .wa-plus-translate-bar, .wa-plus-footer, [aria-label*="Quoted" i]'
+        )
+    );
+    const joined = textEls
+      .map((el) => (el.textContent || '').trim())
+      .filter(Boolean)
+      .join('\n')
+      .trim();
+    return joined;
+  }
+
+  function scanVisibleTextMessages(): void {
+    if (!settings.serviceEnabled) return;
+    const main = document.getElementById('main');
+    if (!main) return;
+
+    const rows = main.querySelectorAll('[data-id]');
+    if (rows.length === 0) return;
+
+    const modelMap = buildStanzaModelMap();
+
+    for (const bubble of Array.from(rows)) {
+      const domId = bubble.getAttribute('data-id');
+      if (!domId) continue;
+
+      // Skip voice notes (handled by scanVisibleVoiceNotes)
+      if (
+        bubble.querySelector(
+          'audio, [data-testid="audio-play"], span[data-icon*="audio" i], span[data-icon*="ptt" i], button[aria-label*="voice" i], .wa-plus-container, .wa-plus-footer'
+        )
+      ) {
+        continue;
+      }
+
+      const model = modelMap.get(domId) || modelMap.get(getStanzaId(domId));
+      if (model && (model.type === 'ptt' || model.type === 'audio' || model.type === 'revoked')) {
+        continue;
+      }
+
+      const textAnchor = bubble.querySelector(
+        'span.selectable-text, [data-testid="msg-text"]'
+      );
+      if (!textAnchor) continue;
+
+      const fullId = model ? String(model.id?._serialized || model.id) : domId;
+      const msgText = extractReadableMessageText(bubble, model);
+      if (!msgText) continue;
+
+      ensureStyles();
+      const card = findTextBubbleCard(bubble, textAnchor);
+      ensureTranslationControls(
+        card,
+        bubble,
+        domId,
+        fullId,
+        () => extractReadableMessageText(bubble, resolveMessageModel(fullId) || model),
+        false
+      );
+    }
+  }
+
   // Host callbacks
   window.__waPlusSyncState = (state) => {
     settings = state.settings;
     if (Array.isArray(state.providers) && state.providers.length > 0) {
       providersCatalog = state.providers;
+    }
+    if (Array.isArray(state.languages) && state.languages.length > 0) {
+      languagesCatalog = state.languages;
     }
     if (state.providerKeys && typeof state.providerKeys === 'object') {
       providerKeys = state.providerKeys;
@@ -2045,7 +2482,13 @@ declare global {
     for (const [id, data] of Object.entries(state.transcripts)) {
       storeTranscript(id, data);
     }
+    if (state.translations && typeof state.translations === 'object') {
+      for (const [id, data] of Object.entries(state.translations)) {
+        storeTranslation(id, data);
+      }
+    }
     scanVisibleVoiceNotes();
+    scanVisibleTextMessages();
     refreshTranscribeUiState();
   };
 
@@ -2083,6 +2526,29 @@ declare global {
     }
   };
 
+  window.__waPlusOnTranslation = (messageId, data) => {
+    const stanza = getStanzaId(messageId);
+    pendingTranslateStanzas.delete(stanza);
+    hiddenTranslationStanzas.delete(stanza);
+    storeTranslation(messageId, data);
+    scanVisibleVoiceNotes();
+    scanVisibleTextMessages();
+  };
+
+  window.__waPlusOnTranslationError = (messageId, errorMessage) => {
+    const stanza = getStanzaId(messageId);
+    pendingTranslateStanzas.delete(stanza);
+    const btn = (
+      document.querySelector(`.wa-plus-translate-btn[data-wa-id="${CSS.escape(messageId)}"]`) ||
+      document.querySelector(`.wa-plus-translate-btn[data-wa-stanza="${CSS.escape(stanza)}"]`)
+    ) as HTMLButtonElement | null;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Retry Translate';
+      btn.title = errorMessage;
+    }
+  };
+
   // Start observers (debounced and ignoring our own injected elements)
   let scanScheduled = false;
   function scheduleScan(): void {
@@ -2091,6 +2557,7 @@ declare global {
     setTimeout(() => {
       scanScheduled = false;
       scanVisibleVoiceNotes();
+      scanVisibleTextMessages();
       scanSettingsUi();
     }, 150);
   }
@@ -2100,7 +2567,7 @@ declare global {
       const t = m.target as Element | null;
       if (
         t?.closest?.(
-          '.wa-plus-container, .wa-plus-footer, .wa-plus-settings-row, .wa-plus-transcribe-panel'
+          '.wa-plus-container, .wa-plus-footer, .wa-plus-translation, .wa-plus-translate-bar, .wa-plus-settings-row, .wa-plus-transcribe-panel'
         )
       ) {
         continue;
@@ -2117,6 +2584,7 @@ declare global {
   const pollTimer = setInterval(() => {
     pollNewVoiceNotesInMemory();
     scanVisibleVoiceNotes();
+    scanVisibleTextMessages();
     scanSettingsUi();
   }, 2500);
 
@@ -2127,6 +2595,7 @@ declare global {
         attachNativeNotificationHooks();
         attachMsgCollectionListener();
         scanVisibleVoiceNotes();
+        scanVisibleTextMessages();
         scanSettingsUi();
         window.__waPlusBridge?.(JSON.stringify({ type: 'ready' }));
       },
@@ -2157,7 +2626,7 @@ declare global {
     }
     document
       .querySelectorAll(
-        '.wa-plus-container, .wa-plus-footer, .wa-plus-btn, .wa-plus-settings-row, .wa-plus-transcribe-panel, #wa-plus-styles'
+        '.wa-plus-container, .wa-plus-footer, .wa-plus-btn, .wa-plus-translation, .wa-plus-translate-bar, .wa-plus-settings-row, .wa-plus-transcribe-panel, #wa-plus-styles'
       )
       .forEach((el) => el.remove());
   };

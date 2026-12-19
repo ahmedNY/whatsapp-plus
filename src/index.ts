@@ -5,7 +5,7 @@ import {
   SettingsStore,
 } from './config.js';
 import { getProviderDefinition } from './providers.js';
-import { TranscriptCache } from './cache.js';
+import { TranscriptCache, TranslationCache } from './cache.js';
 import {
   ensureWebView2Policy,
   restartWhatsAppDesktop,
@@ -19,6 +19,7 @@ async function main(): Promise<void> {
   const store = new SettingsStore();
   const logger = new Logger(store.logPath);
   const cache = new TranscriptCache(store.transcriptsPath);
+  const translationCache = new TranslationCache(store.translationsPath);
 
   const activeProvider = store.get().provider;
   const activeDef = getProviderDefinition(activeProvider);
@@ -47,6 +48,7 @@ async function main(): Promise<void> {
   const bridge = new WhatsAppCdpBridge({
     store,
     cache,
+    translationCache,
     transcriber,
     logger,
     onConnectionChange: (_connected, detail) => {
